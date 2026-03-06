@@ -18,6 +18,7 @@ class _AddEditHostelScreenState extends State<AddEditHostelScreen> {
   final _totalRoomsController = TextEditingController();
   final _imageUrlController = TextEditingController();
 
+  String _hostelGender = 'Female'; // Default
   bool _isLoading = false;
 
   @override
@@ -28,6 +29,7 @@ class _AddEditHostelScreenState extends State<AddEditHostelScreen> {
       _totalRoomsController.text =
           widget.initialData!['totalRooms']?.toString() ?? '0';
       _imageUrlController.text = widget.initialData!['imageUrl'] ?? '';
+      _hostelGender = widget.initialData!['hostelGender'] ?? 'Female';
     } else if (widget.hostelId != null) {
       _fetchData();
     }
@@ -45,18 +47,70 @@ class _AddEditHostelScreenState extends State<AddEditHostelScreen> {
           _nameController.text = data['name'] ?? '';
           _totalRoomsController.text = data['totalRooms']?.toString() ?? '0';
           _imageUrlController.text = data['imageUrl'] ?? '';
+          _hostelGender = data['hostelGender'] ?? 'Female';
         });
       }
     } catch (_) {}
   }
 
   Future<void> _deleteHostel() async {
+    // First check if any rooms in this hostel have occupants
+    setState(() => _isLoading = true);
+    try {
+      final roomsQuery = await FirebaseFirestore.instance
+          .collection('rooms')
+          .where('hostelId', isEqualTo: widget.hostelId)
+          .get();
+
+      int occupiedRoomCount = 0;
+      for (final roomDoc in roomsQuery.docs) {
+        final data = roomDoc.data();
+        final occupants = data['occupants'] as List<dynamic>? ?? [];
+        if (occupants.isNotEmpty) {
+          occupiedRoomCount++;
+        }
+      }
+
+      setState(() => _isLoading = false);
+
+      if (occupiedRoomCount > 0) {
+        // Hostel has occupied rooms — show warning
+        if (!mounted) return;
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Cannot Delete Hostel'),
+            content: Text(
+              'This hostel has $occupiedRoomCount room(s) with occupants. '
+              'Please remove all occupants from every room before deleting this hostel.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+    } catch (e) {
+      setState(() => _isLoading = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error checking hostel rooms: $e')),
+        );
+      }
+      return;
+    }
+
+    // All rooms are empty — show delete confirmation
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Hostel'),
         content: const Text(
-          'Are you sure you want to delete this hostel? All associated rooms should be handled manually.',
+          'Are you sure you want to delete this hostel and all its rooms? This cannot be undone.',
         ),
         actions: [
           TextButton(
@@ -75,13 +129,27 @@ class _AddEditHostelScreenState extends State<AddEditHostelScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await FirebaseFirestore.instance
-          .collection('hostels')
-          .doc(widget.hostelId)
-          .delete();
+      // Delete all rooms belonging to this hostel
+      final roomsQuery = await FirebaseFirestore.instance
+          .collection('rooms')
+          .where('hostelId', isEqualTo: widget.hostelId)
+          .get();
+
+      final batch = FirebaseFirestore.instance.batch();
+      for (final doc in roomsQuery.docs) {
+        batch.delete(doc.reference);
+      }
+      // Delete the hostel itself
+      batch.delete(
+        FirebaseFirestore.instance.collection('hostels').doc(widget.hostelId),
+      );
+      await batch.commit();
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Hostel deleted successfully')),
+          const SnackBar(
+            content: Text('Hostel and its rooms deleted successfully'),
+          ),
         );
         context.pop();
       }
@@ -108,6 +176,7 @@ class _AddEditHostelScreenState extends State<AddEditHostelScreen> {
         'name': _nameController.text.trim(),
         'totalRooms': totalRoomsParsed,
         'imageUrl': _imageUrlController.text.trim(),
+        'hostelGender': _hostelGender,
         if (widget.hostelId == null) 'createdAt': FieldValue.serverTimestamp(),
       };
 
@@ -195,6 +264,30 @@ class _AddEditHostelScreenState extends State<AddEditHostelScreen> {
                 keyboardType: TextInputType.number,
                 validator: (val) =>
                     val == null || val.isEmpty ? 'Required field' : null,
+              ),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                value: _hostelGender,
+                decoration: InputDecoration(
+                  labelText: 'Hostel Type',
+                  prefixIcon: const Icon(Icons.people),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  filled: true,
+                  fillColor: Colors.grey[50],
+                ),
+                items: ['Male', 'Female'].map((gender) {
+                  return DropdownMenuItem<String>(
+                    value: gender,
+                    child: Text('$gender Hostel'),
+                  );
+                }).toList(),
+                onChanged: (value) {
+                  if (value != null) {
+                    setState(() => _hostelGender = value);
+                  }
+                },
               ),
 
               const SizedBox(height: 32),
